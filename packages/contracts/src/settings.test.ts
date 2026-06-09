@@ -97,6 +97,7 @@ describe("ServerSettingsPatch.providerInstances", () => {
 describe("ServerSettingsPatch string normalization", () => {
   it("trims string settings while decoding patches", () => {
     const patch = decodeServerSettingsPatch({
+      allowedPrUpstreams: "  openai, openai/codex  ",
       addProjectBaseDirectory: "  ~/Development  ",
       textGenerationModelSelection: { model: "  gpt-5.4-mini  " },
       observability: {
@@ -117,6 +118,7 @@ describe("ServerSettingsPatch string normalization", () => {
       },
     });
 
+    expect(patch.allowedPrUpstreams).toBe("openai, openai/codex");
     expect(patch.addProjectBaseDirectory).toBe("~/Development");
     expect(patch.textGenerationModelSelection?.model).toBe("gpt-5.4-mini");
     expect(patch.observability?.otlpTracesUrl).toBe("http://localhost:4318/v1/traces");
@@ -137,6 +139,7 @@ describe("ServerSettingsPatch string normalization", () => {
     const defaultSettings = decodeServerSettings({});
     const encoded = encodeServerSettings({
       ...defaultSettings,
+      allowedPrUpstreams: "  openai, openai/codex  ",
       addProjectBaseDirectory: "  ~/Development  ",
       providers: {
         ...defaultSettings.providers,
@@ -147,6 +150,7 @@ describe("ServerSettingsPatch string normalization", () => {
       },
     });
 
+    expect(encoded.allowedPrUpstreams).toBe("openai, openai/codex");
     expect(encoded.addProjectBaseDirectory).toBe("~/Development");
     expect(encoded.providers?.codex?.binaryPath).toBe("/opt/homebrew/bin/codex");
   });

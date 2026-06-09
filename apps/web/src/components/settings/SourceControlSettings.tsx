@@ -20,6 +20,7 @@ import {
 } from "../../lib/sourceControlDiscoveryState";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
+import { DraftInput } from "../ui/draft-input";
 import { Collapsible, CollapsibleContent } from "../ui/collapsible";
 import {
   Empty,
@@ -49,7 +50,12 @@ import {
   type Icon,
 } from "../Icons";
 import { RedactedSensitiveText } from "./RedactedSensitiveText";
-import { SettingResetButton, SettingsPageContainer, SettingsSection } from "./settingsLayout";
+import {
+  SettingResetButton,
+  SettingsPageContainer,
+  SettingsRow,
+  SettingsSection,
+} from "./settingsLayout";
 
 const EMPTY_DISCOVERY_RESULT: SourceControlDiscoveryResult = {
   versionControlSystems: [],
@@ -356,6 +362,62 @@ function GitFetchIntervalSettings() {
   );
 }
 
+function GitHubPullRequestRoutingSettings() {
+  const clankerMode = useSettings((settings) => settings.clankerMode);
+  const allowedPrUpstreams = useSettings((settings) => settings.allowedPrUpstreams);
+  const { updateSettings } = useUpdateSettings();
+
+  return (
+    <div className="grid gap-0 border-t border-border/60">
+      <SettingsRow
+        title="Clanker mode"
+        description="When enabled, GitHub PRs from fork clones target the upstream repository when it matches the allowlist below."
+        resetAction={
+          clankerMode !== DEFAULT_UNIFIED_SETTINGS.clankerMode ? (
+            <SettingResetButton
+              label="clanker mode"
+              onClick={() => updateSettings({ clankerMode: DEFAULT_UNIFIED_SETTINGS.clankerMode })}
+            />
+          ) : null
+        }
+        control={
+          <Switch
+            checked={clankerMode}
+            onCheckedChange={(checked) => updateSettings({ clankerMode: Boolean(checked) })}
+            aria-label="Enable clanker mode"
+          />
+        }
+      />
+      <SettingsRow
+        title="Allowed upstreams"
+        description="Comma-separated GitHub orgs or org/repos that clanker mode may target. Non-matching forks keep opening PRs against the fork."
+        resetAction={
+          allowedPrUpstreams !== DEFAULT_UNIFIED_SETTINGS.allowedPrUpstreams ? (
+            <SettingResetButton
+              label="allowed upstreams"
+              onClick={() =>
+                updateSettings({
+                  allowedPrUpstreams: DEFAULT_UNIFIED_SETTINGS.allowedPrUpstreams,
+                })
+              }
+            />
+          ) : null
+        }
+        control={
+          <DraftInput
+            className="w-full sm:w-80"
+            value={allowedPrUpstreams}
+            onCommit={(next) => updateSettings({ allowedPrUpstreams: next })}
+            placeholder="openai, openai/codex"
+            spellCheck={false}
+            aria-label="Allowed PR upstreams"
+          />
+        }
+      />
+    </div>
+  );
+}
+
 function SourceControlSectionSkeleton({
   title,
   headerAction,
@@ -491,7 +553,9 @@ export function SourceControlSettingsPanel() {
               headerAction={result.versionControlSystems.length === 0 ? scanButton : null}
             >
               {result.sourceControlProviders.map((item) => (
-                <DiscoveryItemRow key={`provider:${item.kind}`} item={item} />
+                <DiscoveryItemRow key={`provider:${item.kind}`} item={item}>
+                  {item.kind === "github" ? <GitHubPullRequestRoutingSettings /> : undefined}
+                </DiscoveryItemRow>
               ))}
             </SettingsSection>
           ) : null}

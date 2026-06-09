@@ -572,6 +572,13 @@ function createGitHubCliWithFakeGh(scenario: FakeGhScenario = {}): {
             input.bodyFile,
           ],
         }).pipe(Effect.asVoid),
+      getRepositoryInfo: () =>
+        Effect.succeed({
+          nameWithOwner: "pingdotgg/codething-mvp",
+          ownerLogin: "pingdotgg",
+          isFork: false,
+          parentNameWithOwner: null,
+        }),
       getDefaultBranch: (input) =>
         execute({
           cwd: input.cwd,

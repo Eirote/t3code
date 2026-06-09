@@ -5,6 +5,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import { ChildProcessSpawner } from "effect/unstable/process";
 
+import { ServerSettingsService } from "../serverSettings.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as GitHubCli from "./GitHubCli.ts";
 import { parseGitHubAuthStatus } from "./gitHubAuthStatus.ts";
@@ -24,9 +25,17 @@ const processResult = (
   stderrTruncated: false,
 });
 
-function makeProvider(github: Partial<GitHubCli.GitHubCliShape>) {
+function makeProvider(
+  github: Partial<GitHubCli.GitHubCliShape>,
+  settingsOverrides?: Parameters<typeof ServerSettingsService.layerTest>[0],
+) {
   return GitHubSourceControlProvider.make().pipe(
-    Effect.provide(Layer.mock(GitHubCli.GitHubCli)(github)),
+    Effect.provide(
+      Layer.mergeAll(
+        Layer.mock(GitHubCli.GitHubCli)(github),
+        ServerSettingsService.layerTest(settingsOverrides),
+      ),
+    ),
   );
 }
 
@@ -159,6 +168,89 @@ it.effect("creates GitHub PRs through provider-neutral input names", () =>
       cwd: "/repo",
       baseBranch: "main",
       headSelector: "owner:feature/provider",
+      title: "Provider PR",
+      bodyFile: "/tmp/body.md",
+    });
+  }),
+);
+
+it.effect("targets an allowed upstream repo in clanker mode for forked repositories", () =>
+  Effect.gen(function* () {
+    let createInput: Parameters<GitHubCli.GitHubCliShape["createPullRequest"]>[0] | null = null;
+    const provider = yield* makeProvider(
+      {
+        getRepositoryInfo: () =>
+          Effect.succeed({
+            nameWithOwner: "octocat/t3code",
+            ownerLogin: "octocat",
+            isFork: true,
+            parentNameWithOwner: "openai/t3code",
+          }),
+        createPullRequest: (input) => {
+          createInput = input;
+          return Effect.void;
+        },
+      },
+      {
+        clankerMode: true,
+        allowedPrUpstreams: "openai, example/other",
+      },
+    );
+
+    yield* provider.createChangeRequest({
+      cwd: "/repo",
+      baseRefName: "main",
+      headSelector: "feature/provider",
+      title: "Provider PR",
+      bodyFile: "/tmp/body.md",
+    });
+
+    assert.deepStrictEqual(createInput, {
+      cwd: "/repo",
+      repository: "openai/t3code",
+      baseBranch: "main",
+      headSelector: "octocat:feature/provider",
+      title: "Provider PR",
+      bodyFile: "/tmp/body.md",
+    });
+  }),
+);
+
+it.effect("falls back to the fork repo when the upstream is not allowed", () =>
+  Effect.gen(function* () {
+    let createInput: Parameters<GitHubCli.GitHubCliShape["createPullRequest"]>[0] | null = null;
+    const provider = yield* makeProvider(
+      {
+        getRepositoryInfo: () =>
+          Effect.succeed({
+            nameWithOwner: "octocat/t3code",
+            ownerLogin: "octocat",
+            isFork: true,
+            parentNameWithOwner: "blocked/t3code",
+          }),
+        createPullRequest: (input) => {
+          createInput = input;
+          return Effect.void;
+        },
+      },
+      {
+        clankerMode: true,
+        allowedPrUpstreams: "openai, example/other",
+      },
+    );
+
+    yield* provider.createChangeRequest({
+      cwd: "/repo",
+      baseRefName: "main",
+      headSelector: "feature/provider",
+      title: "Provider PR",
+      bodyFile: "/tmp/body.md",
+    });
+
+    assert.deepStrictEqual(createInput, {
+      cwd: "/repo",
+      baseBranch: "main",
+      headSelector: "feature/provider",
       title: "Provider PR",
       bodyFile: "/tmp/body.md",
     });

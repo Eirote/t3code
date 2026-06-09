@@ -14,6 +14,7 @@ import { findAuthenticatedGitHubAccount, parseGitHubAuthStatus } from "./gitHubA
 import * as GitHubPullRequests from "./gitHubPullRequests.ts";
 import * as SourceControlProvider from "./SourceControlProvider.ts";
 import * as SourceControlProviderDiscovery from "./SourceControlProviderDiscovery.ts";
+import { ServerSettingsService } from "../serverSettings.ts";
 const isSourceControlProviderError = Schema.is(SourceControlProviderError);
 
 function providerError(
@@ -108,6 +109,63 @@ export const discovery = {
 
 export const make = Effect.fn("makeGitHubSourceControlProvider")(function* () {
   const github = yield* GitHubCli.GitHubCli;
+  const serverSettings = yield* Effect.serviceOption(ServerSettingsService);
+
+  const normalizeGitHubRepository = (value: string): string | null => {
+    const trimmed = value.trim().replace(/^\/+|\/+$/g, "");
+    const [owner, repo, ...rest] = trimmed.split("/").map((segment) => segment.trim());
+    return owner && repo && rest.length === 0 ? `${owner}/${repo}` : null;
+  };
+
+  const isAllowedPrUpstream = (
+    allowedPrUpstreams: string,
+    repositoryNameWithOwner: string,
+  ): boolean => {
+    const normalizedRepository = normalizeGitHubRepository(repositoryNameWithOwner);
+    if (!normalizedRepository) {
+      return false;
+    }
+    const [owner] = normalizedRepository.split("/");
+    const normalizedOwner = owner?.toLowerCase() ?? "";
+    const normalizedEntries = allowedPrUpstreams
+      .split(",")
+      .map((entry) => entry.trim())
+      .filter((entry) => entry.length > 0)
+      .map((entry) => normalizeGitHubRepository(entry) ?? entry.toLowerCase());
+
+    return normalizedEntries.some((entry) => {
+      const normalizedEntry = normalizeGitHubRepository(entry);
+      if (normalizedEntry) {
+        return normalizedEntry.toLowerCase() === normalizedRepository.toLowerCase();
+      }
+      return entry.toLowerCase() === normalizedOwner;
+    });
+  };
+
+  const toUpstreamHeadSelector = (headSelector: string, ownerLogin: string): string => {
+    const source = SourceControlProvider.sourceControlRefFromInput({ headSelector });
+    if (source?.owner) {
+      return headSelector;
+    }
+    const branch = SourceControlProvider.normalizeSourceBranch(headSelector);
+    return `${ownerLogin}:${branch}`;
+  };
+
+  const pullRequestSettings = Option.isSome(serverSettings)
+    ? serverSettings.value.getSettings.pipe(
+        Effect.map((settings) => ({
+          clankerMode: settings.clankerMode,
+          allowedPrUpstreams: settings.allowedPrUpstreams,
+        })),
+        Effect.orElseSucceed(() => ({
+          clankerMode: false,
+          allowedPrUpstreams: "",
+        })),
+      )
+    : Effect.succeed({
+        clankerMode: false,
+        allowedPrUpstreams: "",
+      });
 
   const listChangeRequests: SourceControlProvider.SourceControlProviderShape["listChangeRequests"] =
     (input) => {
@@ -184,15 +242,47 @@ export const make = Effect.fn("makeGitHubSourceControlProvider")(function* () {
         Effect.mapError((error) => providerError("getChangeRequest", error)),
       ),
     createChangeRequest: (input) =>
-      github
-        .createPullRequest({
-          cwd: input.cwd,
-          baseBranch: input.baseRefName,
-          headSelector: input.headSelector,
-          title: input.title,
-          bodyFile: input.bodyFile,
-        })
-        .pipe(Effect.mapError((error) => providerError("createChangeRequest", error))),
+      pullRequestSettings.pipe(
+        Effect.flatMap((settings) =>
+          settings.clankerMode
+            ? github.getRepositoryInfo({ cwd: input.cwd }).pipe(
+                Effect.map((repository) => {
+                  const parentNameWithOwner = repository.parentNameWithOwner;
+                  const shouldTargetUpstream =
+                    repository.isFork &&
+                    parentNameWithOwner !== null &&
+                    isAllowedPrUpstream(settings.allowedPrUpstreams, parentNameWithOwner);
+
+                  return {
+                    repository: shouldTargetUpstream ? parentNameWithOwner : undefined,
+                    headSelector:
+                      shouldTargetUpstream && repository.ownerLogin.length > 0
+                        ? toUpstreamHeadSelector(input.headSelector, repository.ownerLogin)
+                        : input.headSelector,
+                  };
+                }),
+                Effect.orElseSucceed(() => ({
+                  repository: undefined,
+                  headSelector: input.headSelector,
+                })),
+              )
+            : Effect.succeed({
+                repository: undefined,
+                headSelector: input.headSelector,
+              }),
+        ),
+        Effect.flatMap((resolved) =>
+          github.createPullRequest({
+            cwd: input.cwd,
+            baseBranch: input.baseRefName,
+            headSelector: resolved.headSelector,
+            title: input.title,
+            bodyFile: input.bodyFile,
+            ...(resolved.repository ? { repository: resolved.repository } : {}),
+          }),
+        ),
+        Effect.mapError((error) => providerError("createChangeRequest", error)),
+      ),
     getRepositoryCloneUrls: (input) =>
       github
         .getRepositoryCloneUrls(input)

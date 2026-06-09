@@ -44,6 +44,13 @@ export interface GitHubRepositoryCloneUrls {
   readonly sshUrl: string;
 }
 
+export interface GitHubRepositoryInfo {
+  readonly nameWithOwner: string;
+  readonly ownerLogin: string;
+  readonly isFork: boolean;
+  readonly parentNameWithOwner: string | null;
+}
+
 export interface GitHubCliShape {
   readonly execute: (input: {
     readonly cwd: string;
@@ -79,7 +86,12 @@ export interface GitHubCliShape {
     readonly headSelector: string;
     readonly title: string;
     readonly bodyFile: string;
+    readonly repository?: string;
   }) => Effect.Effect<void, GitHubCliError>;
+
+  readonly getRepositoryInfo: (input: {
+    readonly cwd: string;
+  }) => Effect.Effect<GitHubRepositoryInfo, GitHubCliError>;
 
   readonly getDefaultBranch: (input: {
     readonly cwd: string;
@@ -161,6 +173,17 @@ const RawGitHubRepositoryCloneUrlsSchema = Schema.Struct({
   sshUrl: TrimmedNonEmptyString,
 });
 
+const RawGitHubRepositoryInfoSchema = Schema.Struct({
+  nameWithOwner: TrimmedNonEmptyString,
+  isFork: Schema.Boolean,
+  owner: Schema.Struct({
+    login: TrimmedNonEmptyString,
+  }),
+  parent: Schema.Struct({
+    nameWithOwner: TrimmedNonEmptyString,
+  }).pipe(Schema.NullOr),
+});
+
 function normalizeRepositoryCloneUrls(
   raw: Schema.Schema.Type<typeof RawGitHubRepositoryCloneUrlsSchema>,
 ): GitHubRepositoryCloneUrls {
@@ -168,6 +191,17 @@ function normalizeRepositoryCloneUrls(
     nameWithOwner: raw.nameWithOwner,
     url: raw.url,
     sshUrl: raw.sshUrl,
+  };
+}
+
+function normalizeRepositoryInfo(
+  raw: Schema.Schema.Type<typeof RawGitHubRepositoryInfoSchema>,
+): GitHubRepositoryInfo {
+  return {
+    nameWithOwner: raw.nameWithOwner,
+    ownerLogin: raw.owner.login,
+    isFork: raw.isFork,
+    parentNameWithOwner: raw.parent?.nameWithOwner ?? null,
   };
 }
 
@@ -211,7 +245,11 @@ function deriveRepositoryCloneUrlsFromCreateOutput(
 function decodeGitHubJson<S extends Schema.Top>(
   raw: string,
   schema: S,
-  operation: "listOpenPullRequests" | "getPullRequest" | "getRepositoryCloneUrls",
+  operation:
+    | "listOpenPullRequests"
+    | "getPullRequest"
+    | "getRepositoryCloneUrls"
+    | "getRepositoryInfo",
   invalidDetail: string,
 ): Effect.Effect<S["Type"], GitHubCliError, S["DecodingServices"]> {
   return Schema.decodeEffect(Schema.fromJsonString(schema))(raw).pipe(
@@ -338,12 +376,29 @@ export const make = Effect.fn("makeGitHubCli")(function* () {
           deriveRepositoryCloneUrlsFromCreateOutput(result.stdout, input.repository),
         ),
       ),
+    getRepositoryInfo: (input) =>
+      execute({
+        cwd: input.cwd,
+        args: ["repo", "view", "--json", "nameWithOwner,isFork,owner,parent"],
+      }).pipe(
+        Effect.map((result) => result.stdout.trim()),
+        Effect.flatMap((raw) =>
+          decodeGitHubJson(
+            raw,
+            RawGitHubRepositoryInfoSchema,
+            "getRepositoryInfo",
+            "GitHub CLI returned invalid repository JSON.",
+          ),
+        ),
+        Effect.map(normalizeRepositoryInfo),
+      ),
     createPullRequest: (input) =>
       execute({
         cwd: input.cwd,
         args: [
           "pr",
           "create",
+          ...(input.repository ? ["--repo", input.repository] : []),
           "--base",
           input.baseBranch,
           "--head",
